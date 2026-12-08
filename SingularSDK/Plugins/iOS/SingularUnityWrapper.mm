@@ -7,10 +7,30 @@
 
 #import <Singular/Singular.h>
 #import "SingularStateWrapper.h"
+
 #import <AdSupport/ASIdentifierManager.h>
 
-enum { __STRING__,__INT__,__LONG__,__FLOAT__,__DOUBLE__,__NULL__,__ARRAY__,__DICTIONARY__};
+#include <exception>
 
+enum { __STRING__,__INT__,__LONG__,__FLOAT__,__DOUBLE__,__NULL__,__BOOL__,__ARRAY__,__DICTIONARY__};
+
+// Unity log levels
+// Verbose=2, Debug=3, Info=4, Warn=5, Error=6, Assert=7
+
+// iOS native SDK log levels (SingularLogLevel)
+// None=0, Error=1, Warning=2, Info=3, Debug=4, Verbose=5
+
+static SingularLogLevel mapUnityLogLevelToiOS(int unityLogLevel) {
+    switch (unityLogLevel) {
+        case 2: return SingularLogLevelVerbose;  
+        case 3: return SingularLogLevelDebug;    
+        case 4: return SingularLogLevelInfo;     
+        case 5: return SingularLogLevelWarning;  
+        case 6: return SingularLogLevelError;    
+        case 7: return SingularLogLevelNone;     
+        default: return SingularLogLevelInfo;
+    }
+}
 
 NSMutableDictionary *tmpDictionary;
 
@@ -51,12 +71,13 @@ static NSDictionary* singularLinkParamsToDictionary(SingularLinkParams* params){
     };
 }
 
-static NSString* dictionaryToJson(NSDictionary* dictionary){
+static NSString* dictionaryToJson(NSDictionary *dictionary) {
     NSError *writeError = nil;
     NSData *jsonData = [NSJSONSerialization dataWithJSONObject:dictionary
                                                        options:NSJSONWritingPrettyPrinted
                                                          error:&writeError];
-    if (writeError){
+    if (writeError) {
+        NSLog(@"[SingularUnityBridge] error converting dictionary to data %@", [writeError localizedDescription]);
         return nil;
     }
     
@@ -64,16 +85,53 @@ static NSString* dictionaryToJson(NSDictionary* dictionary){
 }
 
 static NSString* singularLinkParamsToJson(SingularLinkParams* params){
-    NSDictionary* values = singularLinkParamsToDictionary(params);
+    NSDictionary *values = singularLinkParamsToDictionary(params);
     return dictionaryToJson(values);
 }
 
 static void sendSdkMessage(const char *methodName, NSString *param) {
-    const char* str = [param UTF8String];
-    char* result = (char*)malloc(strlen(str)+1);
-    strcpy(result,str);
-    
-    UnitySendMessage("SingularSDKObject", methodName, result);
+    NSLog(@"[SingularUnityBridge] sendSdkMessage invoked");
+
+    try {
+        if (!methodName) {
+            NSLog(@"[SingularUnityBridge] UnitySendMessage skipped: methodName is NULL");
+            return;
+        }
+        
+        const char *paramString = param ? [param UTF8String] : "";
+        char *methodCopy = strdup(methodName);
+        char *paramCopy  = strdup(paramString);
+        
+        if (!methodCopy || !paramCopy) {
+            NSLog(@"[SingularUnityBridge] sendSdkMessage skipped.failed to allocate copies for UnitySendMessage");
+            if (methodCopy) {
+                free(methodCopy);
+            }
+            
+            if (paramCopy) {
+                free(paramCopy);
+            }
+            
+            return;
+        }
+        
+        dispatch_async(dispatch_get_main_queue(), ^{
+            try {
+                NSLog(@"[SingularUnityBridge] sending callback %s with params %s", methodCopy, paramCopy);
+                UnitySendMessage("SingularSDKObject", methodCopy, paramCopy);
+            } catch (const std::exception& e) {
+                NSLog(@"[SingularUnityBridge] UnitySendMessage exception %s", e.what());
+            } catch (...) {
+                NSLog(@"[SingularUnityBridge] UnitySendMessage unknown exception");
+            }
+            free(methodCopy);
+            free(paramCopy);
+        });
+    } catch(const std::exception& e) {
+        NSLog(@"[SingularUnityBridge] exception in sendSdkMessage %s", e.what());
+    } catch (...) {
+        NSLog(@"[SingularUnityBridge] unknown C++ exception in sendSdkMessage");
+    }
 }
 
 static void handleSingularLinkParams(SingularLinkParams *params) {
@@ -93,7 +151,7 @@ static void handleConversionValueUpdated(int value) {
 
 static void handleConversionValuesUpdated(int value, int coarse, bool lock) {
     // UnitySendMessage only accepts strings
-    NSString * jsonString = dictionaryToJson(@{
+    NSString *jsonString = dictionaryToJson(@{
                 @"value": [NSString stringWithFormat:@"%d",value],
                 @"coarse": [NSString stringWithFormat:@"%d",coarse],
                 @"lock": lock? @"true":@"false"
@@ -101,14 +159,158 @@ static void handleConversionValuesUpdated(int value, int coarse, bool lock) {
     sendSdkMessage("ConversionValuesUpdated", jsonString);
 }
 
+
+static SingularUserDetails* userDetailsFromDictionary(NSDictionary *userDetailsDictionary) {
+    if (![userDetailsDictionary isKindOfClass:[NSDictionary class]] || [userDetailsDictionary count] == 0) {
+        return nil;
+    }
+
+    SingularUserDetails *userDetails = [[SingularUserDetails alloc] init];
+
+    NSString *email = [userDetailsDictionary objectForKey:@"email"];
+    if (email) {
+        [userDetails setEmail:email];
+    }
+
+    NSString *phoneNumber = [userDetailsDictionary objectForKey:@"phoneNumber"];
+    if (phoneNumber) {
+        [userDetails setPhoneNumber:phoneNumber];
+    }
+
+    NSString *emailSTD = [userDetailsDictionary objectForKey:@"emailSTD"];
+    if (emailSTD) {
+        [userDetails setEmailSTD:emailSTD];
+    }
+
+    NSString *emailNoDots = [userDetailsDictionary objectForKey:@"emailNoDots"];
+    if (emailNoDots) {
+        [userDetails setEmailNoDots:emailNoDots];
+    }
+
+    NSString *phoneE164 = [userDetailsDictionary objectForKey:@"phoneE164"];
+    if (phoneE164) {
+        [userDetails setPhoneE164:phoneE164];
+    }
+
+    NSString *phoneDigits = [userDetailsDictionary objectForKey:@"phoneDigits"];
+    if (phoneDigits) {
+        [userDetails setPhoneDigits:phoneDigits];
+    }
+
+    return userDetails;
+}
+
+
+static NSDictionary* singularConfigDict;
+static SingularConfig* currentConfig;
+
+// Config fields that are safe to rebuild on warm resume.
+static SingularConfig* buildSingularConfig(NSDictionary *config) {
+    NSString *apiKey = [config objectForKey:@"apiKey"];
+    NSString *apiSecret = [config objectForKey:@"secret"];
+    void (^singularLinkHandler)(SingularLinkParams*) = ^(SingularLinkParams* params) {
+        handleSingularLinkParams(params);
+    };
+    
+    int shortlinkResolveTimeout = [[config objectForKey:@"shortlinkResolveTimeout"] integerValue];
+
+    SingularConfig* singularConfig = [[SingularConfig alloc] initWithApiKey:apiKey andSecret:apiSecret];
+    singularConfig.shortLinkResolveTimeOut = shortlinkResolveTimeout;
+    singularConfig.singularLinksHandler = singularLinkHandler;
+    singularConfig.skAdNetworkEnabled = [[config objectForKey:@"skAdNetworkEnabled"] boolValue];
+    singularConfig.clipboardAttribution = [[config objectForKey:@"clipboardAttribution"] boolValue];
+    singularConfig.manualSkanConversionManagement = [[config objectForKey:@"manualSkanConversionManagement"] boolValue];
+    singularConfig.waitForTrackingAuthorizationWithTimeoutInterval =
+        [[config objectForKey:@"waitForTrackingAuthorizationWithTimeoutInterval"] intValue];
+    singularConfig.enableOdmWithTimeoutInterval =
+        [[config objectForKey:@"enableOdmWithTimeoutInterval"] intValue];
+    
+    singularConfig.conversionValueUpdatedCallback = ^(NSInteger conversionValue) {
+        handleConversionValueUpdated(conversionValue);
+    };
+
+    singularConfig.conversionValuesUpdatedCallback = ^(NSNumber * conversionValue, NSNumber * coarse, BOOL lock) {
+        handleConversionValuesUpdated(conversionValue ? [conversionValue intValue] : -1, coarse ? [coarse intValue] :  -1, lock);
+    };
+
+    singularConfig.deviceAttributionCallback = ^(NSDictionary *deviceAttributionInfo) {
+        handleDeviceAttributionData(deviceAttributionInfo);
+    };
+
+    NSString *customSdid = [config objectForKey:@"customSdid"];
+    singularConfig.customSdid = customSdid;
+    
+    singularConfig.sdidReceivedHandler = ^(NSString *result) {
+        sendSdkMessage("SingularSdidReceived", result);
+    };
+
+    singularConfig.didSetSdidHandler = ^(NSString *result) {
+        sendSdkMessage("SingularDidSetSdid", result);
+    };
+    
+    NSArray *pushLinkPaths = [config objectForKey:@"pushNotificationLinkPath"];
+    if (pushLinkPaths && pushLinkPaths.count > 0) {
+        singularConfig.pushNotificationLinkPath = pushLinkPaths;
+    }
+    
+
+    singularConfig.limitAdvertisingIdentifiers = [[config objectForKey:@"limitAdvertisingIdentifiers"] boolValue];
+    singularConfig.collectIpv6Address = [[config objectForKey:@"collectIpv6Address"] boolValue];
+
+    
+    NSArray *brandedDomains = [config objectForKey:@"brandedDomains"];
+    if (brandedDomains && brandedDomains.count > 0) {
+        singularConfig.brandedDomains = brandedDomains;
+    }
+    
+    singularConfig.enableLogging = [[config objectForKey:@"enableLogging"] boolValue];
+    int logLevel = [[config objectForKey:@"logLevel"] intValue];
+    singularConfig.logLevel = mapUnityLogLevelToiOS(logLevel);
+
+    return singularConfig;
+}
+
+@implementation SingularStateWrapper (SingularUnityWrapper)
+
+// Handling a Singular Link delivered as a URL scheme, on both cold launch and warm resume.
++(void)startSessionWithOpenUrl:(NSURL*)url{
+    if (!url){
+        return;
+    }
+
+    // Cold launch: StartSingularSession_ picks the link up from launchOptions.
+    if (!currentConfig){
+        NSMutableDictionary* options = [[SingularStateWrapper getLaunchOptions] mutableCopy] ?: [NSMutableDictionary dictionary];
+        options[UIApplicationLaunchOptionsURLKey] = url;
+        [SingularStateWrapper setLaunchOptions:options];
+        return;
+    }
+
+    // Warm resume: start: is the only native entry point for a scheme link on a running session.
+    SingularConfig* singularConfig = buildSingularConfig(singularConfigDict);
+    singularConfig.openUrl = url;
+
+    // Keep the value set at runtime, which the SDK only stores on its live config.
+
+    singularConfig.limitAdvertisingIdentifiers = currentConfig.limitAdvertisingIdentifiers;
+    singularConfig.collectIpv6Address = currentConfig.collectIpv6Address;
+
+
+    currentConfig = singularConfig;
+
+    [Singular start:singularConfig];
+}
+
+@end
+
 extern "C" {
 
-    bool createReferrerShortLink_(const char * baseLink,
-        const char * referrerName,
-        const char * referrerId,
-        const char * args){
+    bool createReferrerShortLink_(const char *baseLink,
+        const char *referrerName,
+        const char *referrerId,
+        const char *args){
             
-        NSDictionary* argsDictionary = [NSJSONSerialization JSONObjectWithData:[[NSString stringWithUTF8String:args]
+        NSDictionary *argsDictionary = [NSJSONSerialization JSONObjectWithData:[[NSString stringWithUTF8String:args]
                                                                     dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
         [Singular createReferrerShortLink: [NSString stringWithUTF8String:baseLink]
                 referrerName: [NSString stringWithUTF8String:referrerName]
@@ -116,7 +318,7 @@ extern "C" {
                 passthroughParams: argsDictionary
                 completionHandler:^(NSString *data, NSError *error) {
 
-                    NSString * jsonString = dictionaryToJson(@{
+                    NSString *jsonString = dictionaryToJson(@{
                                 @"data": data? data: @"",
                                 @"error": error ? error.description: @""
                             });
@@ -124,43 +326,19 @@ extern "C" {
         }];
     }
     
-    bool StartSingularSession_(const char* configString){
-        NSDictionary* config = [NSJSONSerialization JSONObjectWithData:[[NSString stringWithUTF8String:configString]
+    bool StartSingularSession_(const char *configString){
+        NSDictionary *config = [NSJSONSerialization JSONObjectWithData:[[NSString stringWithUTF8String:configString]
                                                                         dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
-        
-        NSString* apiKey = [config objectForKey:@"apiKey"];
-        NSString* apiSecret = [config objectForKey:@"secret"];
-        void (^singularLinkHandler)(SingularLinkParams*) = ^(SingularLinkParams* params) {
-            handleSingularLinkParams(params);
-        };
-        
-        int shortlinkResolveTimeout = [[config objectForKey:@"shortlinkResolveTimeout"] integerValue];
-        
+
+        SingularConfig* singularConfig = buildSingularConfig(config);
+
         [SingularStateWrapper
-         enableSingularLinks:apiKey
-         withSecret:apiSecret
-         andHandler:singularLinkHandler
-         withTimeout:shortlinkResolveTimeout];
+         enableSingularLinks:singularConfig.apikey
+         withSecret:singularConfig.secret
+         andHandler:singularConfig.singularLinksHandler
+         withTimeout:(int)singularConfig.shortLinkResolveTimeOut];
 
-        SingularConfig* singularConfig = [[SingularConfig alloc] initWithApiKey:apiKey andSecret:apiSecret];
-        singularConfig.shortLinkResolveTimeOut = shortlinkResolveTimeout;
-        singularConfig.singularLinksHandler = singularLinkHandler;
-        singularConfig.skAdNetworkEnabled = [[config objectForKey:@"skAdNetworkEnabled"] boolValue];
-        singularConfig.clipboardAttribution = [[config objectForKey:@"clipboardAttribution"] boolValue];
-        singularConfig.manualSkanConversionManagement = [[config objectForKey:@"manualSkanConversionManagement"] boolValue];
-        singularConfig.waitForTrackingAuthorizationWithTimeoutInterval =
-            [[config objectForKey:@"waitForTrackingAuthorizationWithTimeoutInterval"] intValue];
-        singularConfig.enableOdmWithTimeoutInterval =
-            [[config objectForKey:@"enableOdmWithTimeoutInterval"] intValue];
-        
-        singularConfig.conversionValueUpdatedCallback = ^(NSInteger conversionValue) {
-            handleConversionValueUpdated(conversionValue);
-        };
-
-        singularConfig.conversionValuesUpdatedCallback = ^(NSNumber * conversionValue, NSNumber * coarse, BOOL lock) {
-            handleConversionValuesUpdated(conversionValue ? [conversionValue intValue] : -1, coarse ? [coarse intValue] :  -1, lock);
-        };
-        
+        // Not re-applied on warm resume, so runtime changes aren't overwritten.
         NSDictionary* globalProperties = [config objectForKey:@"globalProperties"];
         if ([globalProperties count] > 0){
              for (NSDictionary* property in [globalProperties allValues]) {
@@ -182,34 +360,17 @@ extern "C" {
         if (sessionTimeoutSec > 0) {
             [Singular setSessionTimeout:sessionTimeoutSec];
         }
-        
-        singularConfig.deviceAttributionCallback = ^(NSDictionary *deviceAttributionInfo) {
-            handleDeviceAttributionData(deviceAttributionInfo);
-        };
 
-        NSString *customSdid = [config objectForKey:@"customSdid"];
-        singularConfig.customSdid = customSdid;
-        
-        singularConfig.sdidReceivedHandler = ^(NSString *result) {
-            sendSdkMessage("SingularSdidReceived", result);
-        };
 
-        singularConfig.didSetSdidHandler = ^(NSString *result) {
-            sendSdkMessage("SingularDidSetSdid", result);
-        };
-        
-        NSArray *pushLinkPaths = [config objectForKey:@"pushNotificationLinkPath"];
-        if (pushLinkPaths && pushLinkPaths.count > 0) {
-            singularConfig.pushNotificationLinkPath = pushLinkPaths;
+        SingularUserDetails *userDetails = userDetailsFromDictionary([config objectForKey:@"userDetails"]);
+        if (userDetails) {
+            singularConfig.userDetails = userDetails;
         }
-        
-        singularConfig.limitAdvertisingIdentifiers = [[config objectForKey:@"limitAdvertisingIdentifiers"] boolValue];
-        
-        NSArray *brandedDomains = [config objectForKey:@"brandedDomains"];
-        if (brandedDomains && brandedDomains.count > 0) {
-            singularConfig.brandedDomains = brandedDomains;
-        }
-        
+
+
+        singularConfigDict = config;
+        currentConfig = singularConfig;
+
         [Singular start:singularConfig];
         
         return true;
@@ -267,9 +428,11 @@ extern "C" {
             [tmpDictionary setObject:[NSNumber numberWithDouble:[[NSString stringWithUTF8String:value] doubleValue]] forKey:[NSString stringWithUTF8String:key]];
         }else if(type == __NULL__){
             [tmpDictionary setObject:[NSNull null] forKey:[NSString stringWithUTF8String:key]];
+        }else if(type == __BOOL__){
+            [tmpDictionary setObject:[NSNumber numberWithBool:(strcmp(value, "1") == 0)] forKey:[NSString stringWithUTF8String:key]];
         }
     }
-    
+
     void Push_Container_NSDictionary(char* key, int containerIndex){
         [tmpDictionary setObject:[tmpMasterArray objectAtIndex:(NSUInteger)containerIndex] forKey:[NSString stringWithUTF8String:key]];
     }
@@ -308,9 +471,11 @@ extern "C" {
             [dict setObject:[NSNumber numberWithDouble:[[NSString stringWithUTF8String:value] doubleValue]] forKey:[NSString stringWithUTF8String:key]];
         }else if(type == __NULL__){
             [dict setObject:[NSNull null] forKey:[NSString stringWithUTF8String:key]];
+        }else if(type == __BOOL__){
+            [dict setObject:[NSNumber numberWithBool:(strcmp(value, "1") == 0)] forKey:[NSString stringWithUTF8String:key]];
         }
     }
-    
+
     void Push_To_Child_Array(char* value,int type, int arrayIndex){
         NSMutableArray *array = [tmpMasterArray objectAtIndex:(NSUInteger)arrayIndex];
         if(type == __STRING__){
@@ -325,6 +490,8 @@ extern "C" {
             [array addObject:[NSNumber numberWithDouble:[[NSString stringWithUTF8String:value] doubleValue]]];
         }else if(type == __NULL__){
             [array addObject:[NSNull null]];
+        }else if(type == __BOOL__){
+            [array addObject:[NSNumber numberWithBool:(strcmp(value, "1") == 0)]];
         }
     }
     
@@ -374,11 +541,10 @@ extern "C" {
         [Singular setGender:[NSString stringWithUTF8String:gender]];
     }
     
-    void RegisterDeviceTokenForUninstall_(const char * APNSToken){
+    void RegisterDeviceTokenForUninstall_(const char *APNSToken) {
         unsigned int token_length = (unsigned int)strlen(APNSToken);
         
-        if (token_length % 2 != 0)
-        {
+        if (token_length % 2 != 0) {
             return; // odd length
         }
         
@@ -391,12 +557,9 @@ extern "C" {
     void RegisterDeferredDeepLinkHandler_(){
         [Singular registerDeferredDeepLinkHandler:^(NSString *deeplink) {
             if(deeplink != NULL){
-                const char* str = [deeplink UTF8String];
-                char* result = (char*)malloc(strlen(str)+1);
-                strcpy(result,str);
-                UnitySendMessage("SingularSDKObject", "DeepLinkHandler", result);
-            }else{
-                UnitySendMessage("SingularSDKObject", "DeepLinkHandler", "");
+                sendSdkMessage("DeepLinkHandler", deeplink);
+            } else {
+                sendSdkMessage("DeepLinkHandler", @"");
             }
         }];
     }
@@ -415,6 +578,7 @@ extern "C" {
         return result;
     }
     
+
     const char* GetIDFA_(){
         const char* str = [[[[ASIdentifierManager sharedManager] advertisingIdentifier] UUIDString] UTF8String];
         if(str == NULL){
@@ -424,6 +588,7 @@ extern "C" {
         strcpy(result,str);
         return result;
     }
+
     
     // Revenue methods
     void Revenue_(const char* currency, double amount) {
@@ -508,9 +673,15 @@ extern "C" {
         return [Singular getLimitDataSharing];
     }
     
+
     void SetLimitAdvertisingIdentifiers_(bool isEnabled) {
         [Singular setLimitAdvertisingIdentifiers:isEnabled];
     }
+
+    void SetCollectIpv6Address_(bool isEnabled) {
+        [Singular setCollectIpv6Address:isEnabled];
+    }
+
 
     /* Global Properties */
 
@@ -545,6 +716,37 @@ extern "C" {
     void ClearGlobalProperties_() {
         [Singular clearGlobalProperties];
     }
+
+    /* User Details */
+
+
+    void SetUserDetails_(const char* userDetailsJson) {
+        if (!userDetailsJson) {
+            NSLog(@"[SingularUnityBridge] SetUserDetails_ called with NULL user details, clearing the user details");
+            [Singular clearUserDetails];
+            return;
+        }
+
+        NSDictionary *userDetailsDictionary =
+            [NSJSONSerialization JSONObjectWithData:[[NSString stringWithUTF8String:userDetailsJson]
+                                                     dataUsingEncoding:NSUTF8StringEncoding]
+                                            options:0
+                                              error:nil];
+
+        SingularUserDetails *userDetails = userDetailsFromDictionary(userDetailsDictionary);
+        if (!userDetails) {
+            NSLog(@"[SingularUnityBridge] SetUserDetails_ could not build user details from the given json, clearing the user details");
+            [Singular clearUserDetails];
+            return;
+        }
+
+        [Singular setUserDetails:userDetails];
+    }
+
+    void ClearUserDetails_() {
+        [Singular clearUserDetails];
+    }
+
 
     /* SKAN Methods */
 
